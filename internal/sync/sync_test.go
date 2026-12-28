@@ -607,3 +607,33 @@ func TestRun_savesEachCreatedPage(t *testing.T) {
 		})
 	}
 }
+
+// A run killed while the rest of a long page is being appended must already
+// know the page, so the next run rewrites it instead of creating another.
+func TestRun_savesPageBeforeAppending(t *testing.T) {
+	for _, seed := range []bool{false, true} { // true: the create-on-update path
+		cfg := testConfig(t)
+		file := writeNote(t, cfg, "proj", strings.Repeat("line\n\n", 150))
+		if seed {
+			seedState(t, cfg, file.ExternalID, state.FileEntry{ContentHash: "old"})
+		}
+		fake := &fakeNotion{}
+		appends, saved := 0, state.FileEntry{}
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPatch && r.URL.Path == "/v1/blocks/new-page/children" {
+				appends++
+				saved, _ = loadEntry(t, cfg, file.ExternalID)
+			}
+			fake.ServeHTTP(w, r)
+		})
+		if _, err := newRunner(t, cfg, handler).Run(context.Background()); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if appends != 1 || saved.PageID != "new-page" || saved.ContentHash != "" {
+			t.Errorf("seed=%v: appends = %d, entry during the append = %+v, want new-page with no hash", seed, appends, saved)
+		}
+		if done, _ := loadEntry(t, cfg, file.ExternalID); done.ContentHash != file.ContentHash {
+			t.Errorf("seed=%v: entry after the run = %+v, want the file's hash", seed, done)
+		}
+	}
+}

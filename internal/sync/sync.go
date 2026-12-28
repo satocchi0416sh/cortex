@@ -94,7 +94,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			res.Skipped++
 			continue
 		case "create":
-			pageID, err := r.create(ctx, f)
+			pageID, err := r.create(ctx, st, f)
 			if err != nil {
 				r.logger.Error("create failed", "file", f.AbsPath, "err", err)
 				res.Failed++
@@ -121,7 +121,7 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 				pageID = found
 			}
 			if pageID == "" {
-				newID, err := r.create(ctx, f)
+				newID, err := r.create(ctx, st, f)
 				if err != nil {
 					r.logger.Error("create-on-update failed", "file", f.AbsPath, "err", err)
 					res.Failed++
@@ -199,10 +199,12 @@ func unsynced(f scanner.File, pageID string) state.FileEntry {
 	return e
 }
 
-func (r *Runner) create(ctx context.Context, f scanner.File) (string, error) {
+func (r *Runner) create(ctx context.Context, st *state.State, f scanner.File) (string, error) {
 	blocks := markdown.Convert(f.Body)
 	props := r.props(f)
-	return r.client.CreatePage(ctx, props, blocks)
+	return r.client.CreatePage(ctx, props, blocks, func(pageID string) error {
+		return record(st, f.ExternalID, unsynced(f, pageID))
+	})
 }
 
 func (r *Runner) update(ctx context.Context, pageID string, f scanner.File) error {

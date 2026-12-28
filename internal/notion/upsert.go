@@ -156,7 +156,10 @@ func (c *Client) dbParent(ctx context.Context, dbID string) (map[string]any, err
 	return map[string]any{"database_id": dbID}, nil
 }
 
-func (c *Client) CreatePage(ctx context.Context, props Properties, blocks []map[string]any) (string, error) {
+// CreatePage creates a page holding blocks. When they need more than one
+// request, each beforeAppends is called with the new page's ID ahead of the
+// rest, so the caller can record a page that a killed run would leave partial.
+func (c *Client) CreatePage(ctx context.Context, props Properties, blocks []map[string]any, beforeAppends ...func(pageID string) error) (string, error) {
 	parent, err := c.dbParent(ctx, c.dbID)
 	if err != nil {
 		return "", err
@@ -176,6 +179,11 @@ func (c *Client) CreatePage(ctx context.Context, props Properties, blocks []map[
 		return "", err
 	}
 	if len(chunks) > 1 {
+		for _, f := range beforeAppends {
+			if err := f(resp.ID); err != nil {
+				return resp.ID, err
+			}
+		}
 		for _, chunk := range chunks[1:] {
 			if err := c.AppendChildren(ctx, resp.ID, chunk); err != nil {
 				return resp.ID, err
