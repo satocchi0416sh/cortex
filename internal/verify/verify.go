@@ -34,6 +34,9 @@ type Target struct {
 	Kind   string
 	Path   string // source file, or a description when there is none
 	PageID string
+	// OutOfScan marks a markdown file the sync no longer picks up, so editing
+	// it does not rewrite the page.
+	OutOfScan bool
 	// Expected builds the blocks the page should hold. A non-empty reason
 	// means the page cannot be compared.
 	Expected func() (blocks []map[string]any, reason string)
@@ -46,7 +49,7 @@ type Gateway interface {
 }
 
 type Options struct {
-	Limit  int  // compare at most this many pages; 0 means all
+	Limit  int  // compare at most this many pages of each kind; 0 means all
 	DryRun bool // count pages and requests without calling Notion
 	// Progress, when set, is called every 100 targets: a full run takes minutes.
 	Progress func(done, total int)
@@ -69,7 +72,8 @@ type Report struct {
 	Suspects   []Suspect
 	Failures   []Failure
 	Skipped    map[string]int // reason -> pages that could not be compared
-	NotChecked int            // left over after the run stopped early
+	NotChecked map[string]int // kind -> pages left over after the run stopped early
+	OverLimit  map[string]int // kind -> pages the limit left out
 	DryRun     bool
 	Pages      int // dry run: pages that would be compared
 	Requests   int // dry run: GETs needed, if pages hold no extra blocks
@@ -77,25 +81,28 @@ type Report struct {
 
 // Run compares the targets in order. gw may be nil on a dry run.
 func Run(ctx context.Context, gw Gateway, targets []Target, opts Options) Report {
-	rep := Report{Skipped: map[string]int{}, DryRun: opts.DryRun}
-	compared, failing := 0, 0
+	rep := Report{Skipped: map[string]int{}, NotChecked: map[string]int{}, OverLimit: map[string]int{}, DryRun: opts.DryRun}
+	compared, failing := map[string]int{}, 0
 	for i, t := range targets {
 		if opts.Progress != nil && !opts.DryRun && i > 0 && i%100 == 0 {
 			opts.Progress(i, len(targets))
 		}
-		if opts.Limit > 0 && compared == opts.Limit {
+		if ctx.Err() != nil || failing == maxConsecutiveFailures {
+			for _, rest := range targets[i:] {
+				rep.NotChecked[rest.Kind]++
+			}
 			break
 		}
-		if ctx.Err() != nil || failing == maxConsecutiveFailures {
-			rep.NotChecked = len(targets) - i
-			break
+		if opts.Limit > 0 && compared[t.Kind] == opts.Limit {
+			rep.OverLimit[t.Kind]++
+			continue
 		}
 		blocks, reason := t.Expected()
 		if reason != "" {
 			rep.Skipped[reason]++
 			continue
 		}
-		compared++
+		compared[t.Kind]++
 		if opts.DryRun {
 			rep.Pages++
 			if len(blocks) > 0 {
@@ -211,7 +218,7 @@ func lcs(a, b []string) int {
 
 // OK reports that nothing is suspect and every page could be asked about.
 func (r Report) OK() bool {
-	return len(r.Suspects) == 0 && len(r.Failures) == 0 && r.NotChecked == 0
+	return len(r.Suspects) == 0 && len(r.Failures) == 0 && len(r.NotChecked) == 0
 }
 
 // Write prints the report. It never prints block text.
@@ -221,24 +228,30 @@ func (r Report) Write(w io.Writer, rps float64) {
 		fmt.Fprintf(w, "要求の回数: %d 回以上（%.4g 回/秒で約 %.1f 分以上）\n", r.Requests, rps, float64(r.Requests)/rps/60)
 	} else {
 		fmt.Fprintf(w, "欠けなし: %d / 欠けの疑い: %d / 確認できなかった: %d\n",
-			r.Complete, len(r.Suspects), len(r.Failures)+r.NotChecked)
+			r.Complete, len(r.Suspects), len(r.Failures)+total(r.NotChecked))
+		fmt.Fprintln(w, "最上位のブロックだけを比べた。入れ子の中や表のセルの欠けは対象外")
 	}
-	skipped := 0
-	for _, n := range r.Skipped {
-		skipped += n
+	if len(r.OverLimit) > 0 {
+		fmt.Fprintf(w, "--limit により未確認: %s\n", byKind(r.OverLimit))
 	}
-	fmt.Fprintf(w, "比べられない: %d\n", skipped)
+	fmt.Fprintf(w, "比べられない: %d\n", total(r.Skipped))
 	for _, reason := range sortedKeys(r.Skipped) {
 		fmt.Fprintf(w, "  %s: %d\n", reason, r.Skipped[reason])
 	}
 
-	kinds := map[string]bool{}
+	// Which repair lines apply.
+	var markdownPage, outOfScan, claudeLog bool
 	if len(r.Suspects) > 0 {
 		fmt.Fprintln(w, "\n欠けの疑い（数は最上位ブロック）:")
 		for _, s := range r.Suspects {
-			kinds[s.Kind] = true
+			markdownPage = markdownPage || s.Kind == KindMarkdown && !s.OutOfScan
+			outOfScan = outOfScan || s.OutOfScan
+			claudeLog = claudeLog || s.Kind == KindClaudeLog
 			fmt.Fprintf(w, "- [%s] %s\n  あるはず %d / 見つかった %d / ページ全体 %d\n  %s\n",
 				s.Kind, s.Path, s.Expected, s.Found, s.OnPage, s.URL)
+			if s.OutOfScan {
+				fmt.Fprintln(w, "  元ファイルは同期の走査の対象外")
+			}
 			if s.OnlyToggles {
 				fmt.Fprintln(w, "  足りないのは tool の折りたたみだけ（折りたたみ導入前の版で作ったページの可能性）")
 			}
@@ -250,16 +263,36 @@ func (r Report) Write(w io.Writer, rps float64) {
 			fmt.Fprintf(w, "- [%s] %s\n  %v\n", f.Kind, f.Path, f.Err)
 		}
 	}
-	if r.NotChecked > 0 {
-		fmt.Fprintf(w, "\n途中で停止（中断、または %d 回続けて失敗）。未確認の残り %d 件\n", maxConsecutiveFailures, r.NotChecked)
+	if len(r.NotChecked) > 0 {
+		fmt.Fprintf(w, "\n途中で停止（中断、または %d 回続けて失敗）。未確認の残り: %s\n", maxConsecutiveFailures, byKind(r.NotChecked))
 	}
 	if len(r.Suspects) > 0 {
 		fmt.Fprintln(w, "\n直し方（新版の cortex-sync を入れてから。ページに手で足した内容は消えるので先に退避）:")
-		if kinds[KindMarkdown] {
+		if markdownPage {
 			fmt.Fprintln(w, "  markdown: 元ファイルの末尾に改行を 1 つ足す → 次の同期が本文を書き直す")
 		}
-		if kinds[KindClaudeLog] {
-			fmt.Fprintln(w, "  claude-log: Notion でそのページを削除 → 次の claude-log --all が全文で作り直す")
+		if outOfScan {
+			fmt.Fprintln(w, "  markdown（走査の対象外）: 改行を足しても同期されない。走査の設定（CORTEX_SCAN_ROOT / CORTEX_GLOB_PATTERN）を対象に入るよう戻してから足す")
+		}
+		if claudeLog {
+			fmt.Fprintln(w, "  claude-log: 削除の直前に元ファイルが今もあることを確かめる → Notion でそのページを削除 → 次の claude-log --all が全文で作り直す")
+			fmt.Fprintln(w, "    再作成を確認するまで Notion のゴミ箱を空にしない")
 		}
 	}
+}
+
+func total(m map[string]int) int {
+	n := 0
+	for _, v := range m {
+		n += v
+	}
+	return n
+}
+
+func byKind(m map[string]int) string {
+	var parts []string
+	for _, kind := range sortedKeys(m) {
+		parts = append(parts, fmt.Sprintf("%s %d 件", kind, m[kind]))
+	}
+	return strings.Join(parts, " / ")
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/satocchi0416sh/cortex/internal/claudelog"
 	"github.com/satocchi0416sh/cortex/internal/config"
 	"github.com/satocchi0416sh/cortex/internal/launchd"
+	"github.com/satocchi0416sh/cortex/internal/scanner"
 	"github.com/satocchi0416sh/cortex/internal/state"
 	"github.com/satocchi0416sh/cortex/internal/verify"
 )
@@ -19,6 +20,7 @@ const verifyUsage = `cortex-sync verify — 同期済みの Notion ページに�
 
 state にあるページごとに、元ファイルから作られるはずの最上位ブロックが
 ページにこの順で揃っているかを調べる。手で足したブロックは無視する。
+入れ子の中や表のセルは比べない。
 
 要求の回数: 1 ページにつき最上位ブロック 100 個ごとに GET 1 回。欠けの疑いがある
 ページは GET がもう 1 回。約 1,600 ページは全部 100 ブロック以下なら 1,600 回で、
@@ -26,7 +28,7 @@ state にあるページごとに、元ファイルから作られるはずの�
 実際の回数は --dry-run で Notion に接続せず見積もれる。
 定期同期と同時に動くと 429 が返り、待ってから送り直すので延びる。
 
-終了コード: 0 = 欠けなし / 1 = 欠けの疑い・確認できなかったページあり / 2 = 引数や設定の誤り
+終了コード: 0 = 調べた範囲で欠けなし（--limit の残りは件数を表示） / 1 = 欠けの疑い・確認できなかったページあり / 2 = 引数や設定の誤り
 
 Flags:
 `
@@ -40,7 +42,7 @@ func runVerify(ctx context.Context, args []string) int {
 		dryRun                                          bool
 	)
 	fs.StringVar(&kind, "kind", "all", "all | markdown | claude-log")
-	fs.IntVar(&limit, "limit", 0, "比べるページを先頭 N 件にする（0 = 全部）")
+	fs.IntVar(&limit, "limit", 0, "比べるページを種類ごとに先頭 N 件にする（0 = 全部）")
 	fs.StringVar(&path, "path", "", "元ファイルのパスにこの文字列を含むページだけ調べる")
 	fs.Float64Var(&rps, "rps", 0, "1 秒あたりの要求数（既定は CORTEX_RPS か 2.5）")
 	fs.BoolVar(&dryRun, "dry-run", false, "対象と要求の回数を数えるだけで Notion に接続しない")
@@ -89,7 +91,25 @@ func runVerify(ctx context.Context, args []string) int {
 			return 2
 		}
 		fmt.Printf("markdown state: %s（%d 件）\n", cfg.StateFile, len(st.Files))
-		targets = append(targets, verify.MarkdownTargets(st, path)...)
+		root := cfg.ScanRoot
+		if os.Getenv("CORTEX_SCAN_ROOT") == "" && configPath == "" {
+			// The launchd job may have been installed with another root.
+			if paths, err := launchd.DefaultPaths(); err == nil {
+				if w, err := readExistingWrapper(paths.WrapperPath); err == nil && w.ScanRoot != "" {
+					root = w.ScanRoot
+				}
+			}
+		}
+		files, err := scanner.Scan(root, cfg.GlobPattern)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "verify:", err)
+			return 2
+		}
+		scanned := map[string]bool{}
+		for _, f := range files {
+			scanned[f.AbsPath] = true
+		}
+		targets = append(targets, verify.MarkdownTargets(st, scanned, path)...)
 	}
 	if doClaudeLog {
 		logCfg, err := config.LoadForClaudeLog(config.Flags{ConfigPath: configPath, StateFile: logStateFile, DryRun: true})

@@ -19,6 +19,7 @@ import (
 	"github.com/satocchi0416sh/cortex/internal/claudelog"
 	"github.com/satocchi0416sh/cortex/internal/config"
 	"github.com/satocchi0416sh/cortex/internal/notion"
+	"github.com/satocchi0416sh/cortex/internal/scanner"
 	"github.com/satocchi0416sh/cortex/internal/state"
 	mdsync "github.com/satocchi0416sh/cortex/internal/sync"
 	"github.com/satocchi0416sh/cortex/internal/verify"
@@ -214,7 +215,15 @@ func (e *env) targets() []verify.Target {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return append(verify.MarkdownTargets(md, ""), verify.ClaudeLogTargets(logs, paths, "")...)
+	files, err := scanner.Scan(e.cfg.ScanRoot, e.cfg.GlobPattern)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	scanned := map[string]bool{}
+	for _, f := range files {
+		scanned[f.AbsPath] = true
+	}
+	return append(verify.MarkdownTargets(md, scanned, ""), verify.ClaudeLogTargets(logs, paths, "")...)
 }
 
 // verify runs a check and fails the test if it sent anything but a GET or
@@ -339,7 +348,8 @@ func TestGapIsReportedAndRepaired(t *testing.T) {
 			t.Errorf("report shows page text %q", secret)
 		}
 	}
-	for _, want := range []string{note, session, "直し方", "改行を 1 つ足す", "ページを削除"} {
+	for _, want := range []string{note, session, "直し方", "改行を 1 つ足す", "ページを削除",
+		"元ファイルが今もある", "ゴミ箱を空にしない", "入れ子の中や表のセルの欠けは対象外"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("report lacks %q:\n%s", want, out.String())
 		}
@@ -435,7 +445,7 @@ func TestStopsAfterRepeatedFailures(t *testing.T) {
 	e.syncMarkdown()
 	targets := e.targets()
 	rep := verify.Run(context.Background(), failing{}, targets, verify.Options{})
-	if len(rep.Failures) != 10 || rep.NotChecked != 5 {
+	if len(rep.Failures) != 10 || rep.NotChecked[verify.KindMarkdown] != 5 {
 		t.Fatalf("%+v", rep)
 	}
 }
@@ -461,5 +471,46 @@ func TestLimitAndDryRun(t *testing.T) {
 	}
 	if rep := e.verify(verify.Options{Limit: 1}); rep.Complete != 1 || len(e.fake.methods) != sent+3 {
 		t.Fatalf("%+v, %d requests", rep, len(e.fake.methods)-sent)
+	}
+}
+
+// The limit counts each kind on its own, and what it leaves out is shown.
+func TestLimitPerKind(t *testing.T) {
+	e := newEnv(t)
+	for _, name := range []string{"a", "b", "c"} {
+		e.note(name, "x\n")
+	}
+	e.syncMarkdown()
+	e.syncLog(e.session("s1", 1))
+	e.syncLog(e.session("s2", 1))
+
+	rep := e.verify(verify.Options{Limit: 1})
+	if rep.Complete != 2 || rep.OverLimit[verify.KindMarkdown] != 2 || rep.OverLimit[verify.KindClaudeLog] != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	var out strings.Builder
+	rep.Write(&out, 2.5)
+	if want := "--limit により未確認: claude-log 1 件 / markdown 2 件"; !strings.Contains(out.String(), want) {
+		t.Errorf("report lacks %q:\n%s", want, out.String())
+	}
+}
+
+// A newline does nothing to a file the sync no longer scans, so the report must
+// not suggest it.
+func TestFileOutsideTheScan(t *testing.T) {
+	e := newEnv(t)
+	e.note("a", "x\n")
+	e.syncMarkdown()
+	e.cut(e.pageOf(verify.KindMarkdown), 0, 1)
+	e.cfg.ScanRoot = t.TempDir()
+
+	rep := e.verify(verify.Options{})
+	if len(rep.Suspects) != 1 || !rep.Suspects[0].OutOfScan {
+		t.Fatalf("%+v", rep)
+	}
+	var out strings.Builder
+	rep.Write(&out, 2.5)
+	if !strings.Contains(out.String(), "改行を足しても同期されない") || strings.Contains(out.String(), "改行を 1 つ足す") {
+		t.Errorf("wrong repair:\n%s", out.String())
 	}
 }

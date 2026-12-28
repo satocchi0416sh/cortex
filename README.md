@@ -162,6 +162,8 @@ claude-log, only messages up to the saved cursor are expected.
 It takes one GET per 100 top-level blocks of a page, plus one for each suspect.
 About 1,600 pages of at most 100 blocks are 1,600 requests, or 11 minutes at the
 default 2.5 requests per second; at 3 requests per page, 32 minutes.
+`--limit N` compares up to N pages of each kind and reports how many of each
+were left unchecked; the exit code covers only the pages that were checked.
 
 Limits of the check:
 
@@ -177,9 +179,12 @@ To repair a suspect page, install the current release first. Both ways discard
 what was added to the page by hand.
 
 - markdown: add a newline to the end of the source file; the next sync rewrites
-  the page.
-- claude-log: delete the page in Notion; the next `claude-log --all` creates it
-  again from the whole session.
+  the page. A file the sync no longer scans is marked in the report: editing it
+  does nothing until the scan root and glob pattern include it again.
+- claude-log: just before deleting, check that the session file still exists.
+  Then delete the page in Notion; the next `claude-log --all` creates it again
+  from the whole session. Do not empty Notion's trash until you have seen the
+  new page.
 
 ## launchd: a two-job layout
 

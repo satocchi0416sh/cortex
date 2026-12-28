@@ -22,15 +22,16 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 // MarkdownTargets lists the pages of the markdown sync state, ordered by path.
-// pathFilter, when set, keeps the source paths that contain it.
-func MarkdownTargets(st *state.State, pathFilter string) []Target {
+// pathFilter, when set, keeps the source paths that contain it. scanned holds
+// the files the sync picks up now.
+func MarkdownTargets(st *state.State, scanned map[string]bool, pathFilter string) []Target {
 	var out []Target
 	for _, e := range st.Files {
 		if !strings.Contains(e.AbsPath, pathFilter) {
 			continue
 		}
 		out = append(out, Target{
-			Kind: KindMarkdown, Path: e.AbsPath, PageID: e.PageID,
+			Kind: KindMarkdown, Path: e.AbsPath, PageID: e.PageID, OutOfScan: !scanned[e.AbsPath],
 			Expected: func() ([]map[string]any, string) { return markdownExpected(e) },
 		})
 	}
