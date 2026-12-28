@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -122,7 +123,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 			return fmt.Errorf("read body: %w", readErr)
 		}
 
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if retryable(method, path, resp.StatusCode) {
 			if attempt >= maxRetries {
 				return fmt.Errorf("notion %s %s: %d after %d retries: %s", method, path, resp.StatusCode, attempt, truncate(data))
 			}
@@ -145,6 +146,18 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		}
 		return nil
 	}
+}
+
+// retryable reports whether to send the request again. 429 and 529 mean it was
+// not applied. After any other 5xx it may have been, so requests that add
+// something each time (a new page, appended blocks) are left to the next run.
+func retryable(method, path string, status int) bool {
+	if status == http.StatusTooManyRequests || status == 529 {
+		return true
+	}
+	adds := (method == http.MethodPost && path == "/pages") ||
+		(method == http.MethodPatch && strings.HasSuffix(path, "/children"))
+	return status >= 500 && !adds
 }
 
 func cloneReader(r io.Reader) io.Reader {
