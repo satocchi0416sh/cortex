@@ -147,3 +147,76 @@ func TestCreatePage_emptyFileSendsChildrenArray(t *testing.T) {
 		})
 	}
 }
+
+// Notion rejects a request body over 500KB.
+const notionRequestBytes = 500_000
+
+func assertWithinBytes(t *testing.T, chunks [][]map[string]any) {
+	t.Helper()
+	for i, c := range chunks {
+		raw, err := json.Marshal(map[string]any{"children": c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > notionRequestBytes {
+			t.Errorf("request %d is %d bytes, limit is %d", i, len(raw), notionRequestBytes)
+		}
+	}
+}
+
+func allText(blocks []map[string]any) string {
+	var sb strings.Builder
+	for _, b := range blocks {
+		if rt, ok := bodyOf(b)["rich_text"].([]map[string]any); ok {
+			for _, r := range rt {
+				sb.WriteString(r["text"].(map[string]any)["content"].(string))
+			}
+		}
+		if cells, ok := bodyOf(b)["cells"].([]any); ok {
+			for _, cell := range cells {
+				for _, r := range cell.([]map[string]any) {
+					sb.WriteString(r["text"].(map[string]any)["content"].(string))
+				}
+			}
+		}
+		sb.WriteString(allText(childrenOf(b)))
+	}
+	return sb.String()
+}
+
+func TestChunkBlocks_requestBytes(t *testing.T) {
+	long := strings.Repeat("あ", 6000)
+	for _, tc := range []struct {
+		name, md  string
+		wantCount int // top-level blocks sent; 0: any
+	}{
+		{"many large blocks", strings.Repeat(long+"\n\n", 90), 90},
+		{"one block over the limit", "```\n" + strings.Repeat("あ", 190_000) + "\n```\n", 0},
+		{"large table", "| h |\n|---|\n" + strings.Repeat("| "+long+" |\n", 90), 0},
+		{"large children", "- p\n" + strings.Repeat("  - "+long+"\n", 90), 0},
+		{"large text and children", "- " + strings.Repeat("**あ** い ", 45) + "\n" + strings.Repeat("  - "+long+"\n", 90), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks := markdown.Convert([]byte(tc.md))
+			chunks := ChunkBlocks(blocks)
+			assertWithinLimits(t, chunks)
+			assertWithinBytes(t, chunks)
+			var sent []map[string]any
+			for _, c := range chunks {
+				sent = append(sent, c...)
+			}
+			if tc.wantCount != 0 && len(sent) != tc.wantCount {
+				t.Errorf("blocks = %d, want %d", len(sent), tc.wantCount)
+			}
+			// Header rows and "(continued)" titles are the only additions.
+			strip := strings.NewReplacer("(continued)", "", "h", "")
+			if got, want := strip.Replace(allText(sent)), strip.Replace(allText(blocks)); got != want {
+				t.Errorf("text changed: %d bytes, want %d", len(got), len(want))
+			}
+			// Callers count blocks after splitting, so splitting again is a no-op.
+			if again := SplitWideBlocks(sent); !reflect.DeepEqual(again, sent) {
+				t.Errorf("not stable: %d blocks, then %d", len(sent), len(again))
+			}
+		})
+	}
+}
