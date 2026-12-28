@@ -118,3 +118,15 @@ func (r *Runner) saveCursor(t transcript, sessionID, pageID string, sent int) er
 	}
 	return nil
 }
+
+// SyncedBlocks returns the blocks a page is expected to hold when its saved
+// cursor is cursor: everything up to that position, as the sync splits it.
+// Messages written to the JSONL since then are not included.
+func SyncedBlocks(s *Session, cursor string) ([]map[string]any, error) {
+	t := newTranscript(s)
+	sent, _, err := (&Runner{}).resume(s, t, cursor)
+	if err != nil {
+		return nil, err
+	}
+	return t.blocks[:sent], nil
+}
