@@ -33,21 +33,32 @@ func leafTexts(blocks []map[string]any) []string {
 	return out
 }
 
+// One request nests at most two levels of children, and a table takes one of
+// them for its rows.
 func assertWithinLimits(t *testing.T, chunks [][]map[string]any) {
 	t.Helper()
-	var check func(blocks []map[string]any) int
-	check = func(blocks []map[string]any) int {
+	var check func(blocks []map[string]any, level int) int
+	check = func(blocks []map[string]any, level int) int {
 		if len(blocks) > 100 {
 			t.Errorf("children array has %d entries, limit is 100", len(blocks))
 		}
 		n := len(blocks)
 		for _, b := range blocks {
-			n += check(childrenOf(b))
+			if level > 2 {
+				t.Errorf("%v nested %d levels deep, limit is 2", b["type"], level)
+			}
+			if b["type"] == "table" && len(childrenOf(b)) == 0 {
+				t.Errorf("table without rows at level %d", level)
+			}
+			if c, ok := bodyOf(b)["children"].([]map[string]any); ok && len(c) == 0 {
+				t.Errorf("%v has an empty children array", b["type"])
+			}
+			n += check(childrenOf(b), level+1)
 		}
 		return n
 	}
 	for i, c := range chunks {
-		if n := check(c); n > 1000 {
+		if n := check(c, 0); n > 1000 {
 			t.Errorf("request %d has %d blocks, limit is 1000", i, n)
 		}
 	}
@@ -216,6 +227,56 @@ func TestChunkBlocks_requestBytes(t *testing.T) {
 			// Callers count blocks after splitting, so splitting again is a no-op.
 			if again := SplitWideBlocks(sent); !reflect.DeepEqual(again, sent) {
 				t.Errorf("not stable: %d blocks, then %d", len(sent), len(again))
+			}
+		})
+	}
+}
+
+func TestChunkBlocks_depthAndTotalInOneBlock(t *testing.T) {
+	table := func(indent string, rows int) string {
+		var sb strings.Builder
+		sb.WriteString(indent + "| HDR |\n" + indent + "|---|\n")
+		for i := range rows {
+			fmt.Fprintf(&sb, "%s| r%d; |\n", indent, i)
+		}
+		return sb.String()
+	}
+	var quotes strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&quotes, "> > q%d;\n> >\n", i)
+		for j := range 50 {
+			fmt.Fprintf(&quotes, "> > - i%d-%d;\n", i, j)
+		}
+		quotes.WriteString("> \n")
+	}
+	for _, tc := range []struct{ name, md string }{
+		{"table in a quoted quote", "> > before;\n> >\n" + table("> > ", 3) + "> >\n> > - after;\n> \n> - last;\n\nend;\n"},
+		{"quotes four deep", "> a;\n> > b;\n> > > c;\n> > > > d;\n> > > > > e;\n"},
+		{"table in a quote in a list item", "- item;\n\n  > quoted;\n  >\n" + table("  > ", 3) + "\n  tail;\n\n- next;\n"},
+		{"long table in a list item", "- item;\n\n" + table("  ", 1200) + "\n  - child;\n"},
+		{"long table in a nested list item", "- a;\n  - b;\n\n" + table("    ", 1200)},
+		{"many blocks under one quote", quotes.String()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			blocks := markdown.Convert([]byte(tc.md))
+			chunks := ChunkBlocks(blocks)
+			assertWithinLimits(t, chunks)
+			assertWithinBytes(t, chunks)
+			var sent []map[string]any
+			for _, c := range chunks {
+				sent = append(sent, c...)
+			}
+			// Same text in the same order; header rows and "(continued)"
+			// titles are the only additions.
+			strip := strings.NewReplacer("(continued)", "", "HDR", "")
+			if got, want := strip.Replace(allText(sent)), strip.Replace(allText(blocks)); got != want {
+				t.Errorf("text changed:\n got %.300q\nwant %.300q", got, want)
+			}
+			if again := SplitWideBlocks(sent); !reflect.DeepEqual(again, sent) {
+				t.Errorf("not stable: %d blocks, then %d", len(sent), len(again))
+			}
+			if !reflect.DeepEqual(blocks, markdown.Convert([]byte(tc.md))) {
+				t.Error("input was modified")
 			}
 		})
 	}

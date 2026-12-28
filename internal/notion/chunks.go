@@ -3,6 +3,7 @@ package notion
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 )
 
 // Notion rejects a request whose children arrays exceed 100 entries at any
@@ -13,6 +14,8 @@ const (
 	totalBlocksPerRequest = 1000
 	// Left under 500KB for the parent and properties sent along on create.
 	bytesPerRequest = 450_000
+	// Children of children is as deep as one request goes.
+	maxLevel = 2
 )
 
 func ChunkBlocks(blocks []map[string]any) [][]map[string]any {
@@ -34,22 +37,40 @@ func ChunkBlocks(blocks []map[string]any) [][]map[string]any {
 	return out
 }
 
-// SplitWideBlocks replaces each block too large for one request, by its number
-// of children or by its size, with consecutive blocks of the same type sharing
-// out the content in order. Input blocks are not modified. ChunkBlocks applies
-// it, and applying it again changes nothing, so callers that count blocks can
-// split them first.
+// SplitWideBlocks reshapes blocks that one request cannot carry, keeping the
+// content and its order. A block with too many children, descendants or bytes
+// becomes consecutive blocks of the same type sharing them out. Children nested
+// too deep, and the siblings after them, move up to follow their parent. Input
+// blocks are not modified. ChunkBlocks applies it, and applying it again
+// changes nothing, so callers that count blocks can split them first.
 func SplitWideBlocks(blocks []map[string]any) []map[string]any {
-	out := make([]map[string]any, 0, len(blocks))
-	for _, b := range blocks {
-		out = append(out, splitBlock(b, bytesPerRequest)...)
-	}
+	// Everything fits at the top level, so nothing is left over.
+	out, _ := splitAt(blocks, 0, totalBlocksPerRequest, bytesPerRequest)
 	return out
 }
 
-// splitBlock splits b into blocks of at most maxBytes each. Only a single
-// table row or rich text item over the limit is left as it is.
-func splitBlock(b map[string]any, maxBytes int) []map[string]any {
+// splitAt reshapes blocks to be sent at the given nesting level, each within
+// maxBlocks blocks and maxBytes. It stops at the first block that cannot sit at
+// that level and returns it and the rest as up, for the level above.
+func splitAt(blocks []map[string]any, level, maxBlocks, maxBytes int) (out, up []map[string]any) {
+	out = make([]map[string]any, 0, len(blocks))
+	for len(blocks) > 0 {
+		b := blocks[0]
+		// A table needs a level below it for its rows.
+		if level > maxLevel || (level == maxLevel && b["type"] == "table") {
+			return out, blocks
+		}
+		parts, moved := splitBlock(b, level, maxBlocks, maxBytes)
+		out = append(out, parts...)
+		blocks = slices.Concat(moved, blocks[1:])
+	}
+	return out, nil
+}
+
+// splitBlock splits one block; up holds the descendants that have to follow it
+// at its own level. Only a single table row or rich text item over maxBytes is
+// left as it is.
+func splitBlock(b map[string]any, level, maxBlocks, maxBytes int) (out, up []map[string]any) {
 	kind, _ := b["type"].(string)
 	body, _ := b[kind].(map[string]any)
 	children, _ := body["children"].([]map[string]any)
@@ -61,13 +82,12 @@ func splitBlock(b map[string]any, maxBytes int) []map[string]any {
 
 	// Text too long for one block goes into blocks ahead of the one that keeps
 	// the children, which get the other half of the budget.
-	var out []map[string]any
 	textLimit := maxBytes
 	if len(children) > 0 {
 		textLimit = maxBytes / 2
 	}
 	if text, _ := body["rich_text"].([]map[string]any); len(text) > 0 && jsonSize(text) > textLimit {
-		parts := pack(text, len(text), textLimit-1000) // room for the block around it
+		parts := pack(text, len(text), len(text), textLimit-1000) // room for the block around it
 		for _, part := range parts[:len(parts)-1] {
 			head := maps.Clone(body)
 			delete(head, "children")
@@ -79,23 +99,23 @@ func splitBlock(b map[string]any, maxBytes int) []map[string]any {
 		b = with(body)
 	}
 	if len(children) == 0 {
-		return append(out, b)
+		return append(out, b), nil
 	}
 
 	bare := maps.Clone(body)
 	delete(bare, "children")
 	budget := maxBytes - jsonSize(with(bare))
-	var kids []map[string]any
-	for _, c := range children {
-		kids = append(kids, splitBlock(c, budget)...)
+	kids, up := splitAt(children, level+1, maxBlocks-1, budget)
+	if len(kids) == 0 {
+		return append(out, with(bare)), up
 	}
 
-	parts := pack(kids, blocksPerRequest, budget)
+	parts := pack(kids, blocksPerRequest, maxBlocks-1, budget)
 	// A continued table repeats its header row.
 	var header []map[string]any
 	if has, _ := body["has_column_header"].(bool); has && len(parts) > 1 {
 		header, kids = kids[:1:1], kids[1:]
-		parts = pack(kids, blocksPerRequest-1, budget-jsonSize(header[0]))
+		parts = pack(kids, blocksPerRequest-1, maxBlocks-2, budget-jsonSize(header[0]))
 	}
 	for i, part := range parts {
 		partBody := maps.Clone(body)
@@ -107,21 +127,21 @@ func splitBlock(b map[string]any, maxBytes int) []map[string]any {
 		}
 		out = append(out, with(partBody))
 	}
-	return out
+	return out, up
 }
 
-// pack groups items in order, each group within maxLen items and maxBytes
-// unless a single item is larger than that.
-func pack(items []map[string]any, maxLen, maxBytes int) [][]map[string]any {
+// pack groups items in order, each group within maxLen items, maxBlocks blocks
+// counting nested ones and maxBytes, unless a single item is larger than that.
+func pack(items []map[string]any, maxLen, maxBlocks, maxBytes int) [][]map[string]any {
 	var out [][]map[string]any
-	start, size := 0, 0
+	start, blocks, size := 0, 0, 0
 	for i, item := range items {
-		n := jsonSize(item)
-		if i > start && (i-start == maxLen || size+n > maxBytes) {
+		n, bytes := countBlocks(item), jsonSize(item)
+		if i > start && (i-start == maxLen || blocks+n > maxBlocks || size+bytes > maxBytes) {
 			out = append(out, items[start:i:i])
-			start, size = i, 0
+			start, blocks, size = i, 0, 0
 		}
-		size += n
+		blocks, size = blocks+n, size+bytes
 	}
 	return append(out, items[start:])
 }
