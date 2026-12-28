@@ -13,7 +13,8 @@ const (
 	blocksPerRequest      = 100
 	totalBlocksPerRequest = 1000
 	// Left under 500KB for the parent and properties sent along on create.
-	bytesPerRequest = 450_000
+	bytesPerRequest  = 450_000
+	richTextPerBlock = 100
 	// Children of children is as deep as one request goes.
 	maxLevel = 2
 )
@@ -43,7 +44,7 @@ func ChunkBlocks(blocks []map[string]any) [][]map[string]any {
 }
 
 // SplitWideBlocks reshapes blocks that one request cannot carry, keeping the
-// content and its order. A block with too many children, descendants or bytes
+// content and its order. A block with too much text, too many children, descendants or bytes
 // becomes consecutive blocks of the same type sharing them out. Children nested
 // too deep, and the siblings after them, move up to follow their parent. Input
 // blocks are not modified. ChunkBlocks applies it, and applying it again
@@ -94,8 +95,8 @@ func splitBlock(b map[string]any, level, maxBlocks, maxBytes int) (out, up []map
 	if len(children) > 0 {
 		textLimit = maxBytes / 2
 	}
-	if text, _ := body["rich_text"].([]map[string]any); len(text) > 0 && jsonSize(text) > textLimit {
-		parts := pack(text, len(text), len(text), textLimit-1000) // room for the block around it
+	if text, _ := body["rich_text"].([]map[string]any); len(text) > richTextPerBlock || (len(text) > 0 && jsonSize(text) > textLimit) {
+		parts := pack(text, richTextPerBlock, len(text), textLimit-1000) // room for the block around it
 		for _, part := range parts[:len(parts)-1] {
 			head := maps.Clone(body)
 			delete(head, "children")

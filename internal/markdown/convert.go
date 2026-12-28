@@ -66,7 +66,7 @@ func heading(h *ast.Heading, src []byte) Block {
 		level = 3
 	}
 	key := "heading_" + itoa(level)
-	rt := inlineRichText(h, src)
+	rt := fitRichText(inlineRichText(h, src))
 	return Block{
 		"object": "block",
 		"type":   key,
@@ -116,7 +116,7 @@ func quote(b *ast.Blockquote, src []byte, depth int) Block {
 	if len(rtAccum) == 0 {
 		rtAccum = []RichText{plainText("")}
 	}
-	body := map[string]any{"rich_text": capRichText(rtAccum)}
+	body := map[string]any{"rich_text": rtAccum}
 	if len(children) > 0 {
 		body["children"] = children
 	}
@@ -153,7 +153,7 @@ func table(n *extast.Table, src []byte) Block {
 		}
 		rowCells := make([]any, 0, len(cells))
 		for _, cell := range cells {
-			rt := inlineRichText(cell, src)
+			rt := fitRichText(inlineRichText(cell, src))
 			if rt == nil {
 				rt = []RichText{}
 			}
@@ -270,7 +270,7 @@ func listItem(parent *ast.List, li *ast.ListItem, src []byte, depth int) []Block
 		blockType = "bulleted_list_item"
 	}
 
-	body := map[string]any{"rich_text": capRichText(rt)}
+	body := map[string]any{"rich_text": rt}
 	if isTask {
 		body["checked"] = checked
 	}
@@ -312,7 +312,7 @@ type annotations struct {
 func inlineRichText(n ast.Node, src []byte) []RichText {
 	var out []RichText
 	walkInline(n, src, annotations{}, &out)
-	return capRichText(out)
+	return out
 }
 
 func walkInline(n ast.Node, src []byte, ann annotations, out *[]RichText) {
@@ -460,7 +460,7 @@ func chunkPlain(s string) []RichText {
 	for _, c := range chunks {
 		out = append(out, plainText(c))
 	}
-	return capRichText(out)
+	return out
 }
 
 func splitRunes(s string, max int) []string {
@@ -479,12 +479,24 @@ func splitRunes(s string, max int) []string {
 	return chunks
 }
 
-func capRichText(in []RichText) []RichText {
+// fitRichText keeps a heading or a table cell within one block, as neither can
+// be continued in another: past the item limit the formatting and links are
+// dropped to keep the words. Other blocks are split when they are sent.
+func fitRichText(in []RichText) []RichText {
 	if len(in) <= maxRichTextItems {
 		return in
 	}
-	slog.Warn("rich_text array exceeded limit, truncating", "had", len(in), "max", maxRichTextItems)
-	return in[:maxRichTextItems]
+	var sb strings.Builder
+	for _, rt := range in {
+		content, _ := rt["text"].(map[string]any)["content"].(string)
+		sb.WriteString(content)
+	}
+	out := chunkPlain(sb.String())
+	if len(out) > maxRichTextItems {
+		slog.Warn("heading or table cell too long, truncating", "had", len(out), "max", maxRichTextItems)
+		out = out[:maxRichTextItems]
+	}
+	return out
 }
 
 func normalizeLang(in string) string {
