@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	stdsync "sync"
 	"testing"
@@ -164,4 +165,27 @@ func TestRun_retryAfterPartialCreateReusesPage(t *testing.T) {
 			runOnce(t, runner, counts{Skipped: 1, Total: 1})
 		})
 	}
+}
+
+// A failed update leaves the page emptied. Reverting the file to the last
+// synced content must still rewrite the page.
+func TestRun_revertAfterFailedUpdateRestoresPage(t *testing.T) {
+	cfg := testConfig(t)
+	writeNote(t, cfg, "proj", paragraphs("alpha", 3))
+	fake := &statefulNotion{pages: map[string][]fakeBlock{}}
+	runner := newRunner(t, cfg, fake)
+	runOnce(t, runner, counts{Created: 1, Total: 1})
+
+	writeNote(t, cfg, "proj", paragraphs("beta", 3))
+	fake.failAppends = true
+	runOnce(t, runner, counts{Failed: 1, Total: 1})
+	if got, want := fake.contents(), map[string][]string{"page-1": {}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after failed update = %v, want the page emptied", got)
+	}
+
+	writeNote(t, cfg, "proj", paragraphs("alpha", 3))
+	fake.failAppends = false
+	runOnce(t, runner, counts{Updated: 1, Total: 1})
+	checkPage(t, fake, 3, "alpha")
+	runOnce(t, runner, counts{Skipped: 1, Total: 1})
 }

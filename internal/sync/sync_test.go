@@ -215,7 +215,8 @@ func TestRun_paths(t *testing.T) {
 		wantAction string
 		want       counts
 		wantCalls  []string
-		wantPageID string // page recorded with the current hash; "": state must be unchanged
+		wantPageID string // page recorded in state; "": state must be unchanged
+		unsynced   bool   // recorded with an empty hash instead of the current one
 	}{
 		{
 			name:       "new file is created",
@@ -280,20 +281,24 @@ func TestRun_paths(t *testing.T) {
 			wantCalls:  []string{"GET /databases/db", "POST /databases/db/query", "POST /pages"},
 		},
 		{
-			name:       "append failure keeps the old hash for retry",
+			name:       "append failure clears the hash for retry",
 			seed:       &seed{oldHash, "p1"},
 			fail:       "PATCH /blocks/p1/children",
 			wantAction: "update",
 			want:       counts{Failed: 1, Total: 1},
 			wantCalls:  replace("p1")[:4],
+			wantPageID: "p1",
+			unsynced:   true,
 		},
 		{
-			name:       "property update failure keeps the old hash for retry",
+			name:       "property update failure clears the hash for retry",
 			seed:       &seed{oldHash, "p1"},
 			fail:       "PATCH /pages/p1",
 			wantAction: "update",
 			want:       counts{Failed: 1, Total: 1},
 			wantCalls:  replace("p1"),
+			wantPageID: "p1",
+			unsynced:   true,
 		},
 	}
 
@@ -340,6 +345,12 @@ func TestRun_paths(t *testing.T) {
 			if tt.wantPageID == "" {
 				if ok != (tt.seed != nil) || entry != seeded {
 					t.Errorf("entry = %+v (present=%v), want unchanged %+v", entry, ok, seeded)
+				}
+				return
+			}
+			if tt.unsynced {
+				if want := (state.FileEntry{AbsPath: file.AbsPath, Project: "proj", RelPath: relPath, Filename: "note.md", PageID: tt.wantPageID}); entry != want {
+					t.Errorf("entry = %+v, want %+v", entry, want)
 				}
 				return
 			}

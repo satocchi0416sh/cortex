@@ -132,6 +132,9 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			}
 			if err := r.update(ctx, pageID, f); err != nil {
 				r.logger.Error("update failed", "file", f.AbsPath, "err", err)
+				// The page may be emptied or half written: forget the old hash,
+				// or reverting the file to it would be skipped.
+				st.Set(f.ExternalID, unsynced(f, pageID))
 				res.Failed++
 				continue
 			}
