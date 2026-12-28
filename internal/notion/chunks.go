@@ -67,7 +67,10 @@ func splitAt(blocks []map[string]any, level, maxBlocks, maxBytes int) (out, up [
 		}
 		parts, moved := splitBlock(b, level, maxBlocks, maxBytes)
 		out = append(out, parts...)
-		blocks = slices.Concat(moved, blocks[1:])
+		blocks = blocks[1:]
+		if len(moved) > 0 {
+			blocks = slices.Concat(moved, blocks)
+		}
 	}
 	return out, nil
 }

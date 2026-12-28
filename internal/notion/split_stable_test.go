@@ -3,6 +3,7 @@ package notion
 import (
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -46,5 +47,22 @@ func TestSplitAt_twiceIsOnce(t *testing.T) {
 		if !reflect.DeepEqual(once, twice) {
 			t.Fatalf("case %d (maxBlocks=%d maxBytes=%d): %d blocks, then %d", i, maxBlocks, maxBytes, len(once), len(twice))
 		}
+	}
+}
+
+// With nothing to move up, the remaining blocks must not be copied for every
+// block: that is quadratic in the length of the file.
+func TestSplitWideBlocks_allocatesLinearly(t *testing.T) {
+	blocks := make([]map[string]any, 8000)
+	for i := range blocks {
+		blocks[i] = map[string]any{"type": "divider", "divider": map[string]any{}}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	SplitWideBlocks(blocks)
+	runtime.ReadMemStats(&after)
+	// Copying the rest each time takes over 200MB here.
+	if got := (after.TotalAlloc - before.TotalAlloc) >> 20; got > 20 {
+		t.Errorf("allocated %dMB for %d blocks", got, len(blocks))
 	}
 }
