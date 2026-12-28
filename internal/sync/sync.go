@@ -97,14 +97,18 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			pageID, err := r.create(ctx, f)
 			if err != nil {
 				r.logger.Error("create failed", "file", f.AbsPath, "err", err)
-				if pageID != "" {
-					st.Set(f.ExternalID, unsynced(f, pageID))
-				}
 				res.Failed++
+				if pageID != "" {
+					if err := record(st, f.ExternalID, unsynced(f, pageID)); err != nil {
+						return res, err
+					}
+				}
 				continue
 			}
-			st.Set(f.ExternalID, toEntry(f, pageID))
 			res.Created++
+			if err := record(st, f.ExternalID, toEntry(f, pageID)); err != nil {
+				return res, err
+			}
 		case "update":
 			pageID := entry.PageID
 			if pageID == "" {
@@ -120,14 +124,18 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 				newID, err := r.create(ctx, f)
 				if err != nil {
 					r.logger.Error("create-on-update failed", "file", f.AbsPath, "err", err)
-					if newID != "" {
-						st.Set(f.ExternalID, unsynced(f, newID))
-					}
 					res.Failed++
+					if newID != "" {
+						if err := record(st, f.ExternalID, unsynced(f, newID)); err != nil {
+							return res, err
+						}
+					}
 					continue
 				}
-				st.Set(f.ExternalID, toEntry(f, newID))
 				res.Created++
+				if err := record(st, f.ExternalID, toEntry(f, newID)); err != nil {
+					return res, err
+				}
 				continue
 			}
 			if err := r.update(ctx, pageID, f); err != nil {
@@ -171,6 +179,16 @@ func toEntry(f scanner.File, pageID string) state.FileEntry {
 		PageID:      pageID,
 		LastSynced:  time.Now().UTC(),
 	}
+}
+
+// record saves a newly created page at once. Were it saved only at the end of
+// the run, a run killed midway would create the page again next time.
+func record(st *state.State, externalID string, e state.FileEntry) error {
+	st.Set(externalID, e)
+	if err := st.Save(); err != nil {
+		return fmt.Errorf("save state: %w", err)
+	}
+	return nil
 }
 
 // unsynced records the page a failed write left behind. Its empty hash matches

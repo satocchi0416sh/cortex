@@ -561,3 +561,49 @@ func TestRun_saveFailureReturnsResultAndError(t *testing.T) {
 		t.Errorf("result = %+v, want Created=1", res)
 	}
 }
+
+// A run can be killed at any point, so a created page must be in the state file
+// before the next file is sent.
+func TestRun_savesEachCreatedPage(t *testing.T) {
+	long := strings.Repeat("line\n\n", 150) // needs an append after the create
+	for _, tc := range []struct {
+		name   string
+		seed   bool // in state without a page ID: the create-on-update path
+		body   string
+		fail   string // request line answered with 400
+		wantID string
+	}{
+		{name: "created", body: "a", wantID: "new-page"},
+		{name: "created on update", seed: true, body: "a", wantID: "new-page"},
+		{name: "partly created", body: long, fail: "PATCH /blocks/new-page/children", wantID: "new-page"},
+		{name: "partly created on update", seed: true, body: long, fail: "PATCH /blocks/new-page/children", wantID: "new-page"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			first := writeNote(t, cfg, "a", tc.body)
+			writeNote(t, cfg, "b", "b")
+			if tc.seed {
+				seedState(t, cfg, first.ExternalID, state.FileEntry{ContentHash: "old"})
+			}
+			fake := &fakeNotion{}
+			if tc.fail != "" {
+				fake.fail = map[string]string{tc.fail: ""}
+			}
+			posts, saved := 0, state.FileEntry{}
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/v1/pages" {
+					if posts++; posts == 2 {
+						saved, _ = loadEntry(t, cfg, first.ExternalID)
+					}
+				}
+				fake.ServeHTTP(w, r)
+			})
+			if _, err := newRunner(t, cfg, handler).Run(context.Background()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if posts != 2 || saved.PageID != tc.wantID {
+				t.Errorf("posts = %d, entry of the first file at the second = %+v, want page %q", posts, saved, tc.wantID)
+			}
+		})
+	}
+}
