@@ -122,7 +122,7 @@ func testConfig(t *testing.T) *config.Config {
 	}
 }
 
-func newRunner(t *testing.T, cfg *config.Config, f *fakeNotion) *Runner {
+func newRunner(t *testing.T, cfg *config.Config, f http.Handler) *Runner {
 	t.Helper()
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)

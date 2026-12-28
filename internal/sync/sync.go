@@ -97,6 +97,9 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 			pageID, err := r.create(ctx, f)
 			if err != nil {
 				r.logger.Error("create failed", "file", f.AbsPath, "err", err)
+				if pageID != "" {
+					st.Set(f.ExternalID, unsynced(f, pageID))
+				}
 				res.Failed++
 				continue
 			}
@@ -117,6 +120,9 @@ func (r *Runner) Run(ctx context.Context) (*Result, error) {
 				newID, err := r.create(ctx, f)
 				if err != nil {
 					r.logger.Error("create-on-update failed", "file", f.AbsPath, "err", err)
+					if newID != "" {
+						st.Set(f.ExternalID, unsynced(f, newID))
+					}
 					res.Failed++
 					continue
 				}
@@ -162,6 +168,14 @@ func toEntry(f scanner.File, pageID string) state.FileEntry {
 		PageID:      pageID,
 		LastSynced:  time.Now().UTC(),
 	}
+}
+
+// unsynced records the page a failed write left behind. Its empty hash matches
+// no file, so the next run rewrites that page instead of creating another.
+func unsynced(f scanner.File, pageID string) state.FileEntry {
+	e := toEntry(f, pageID)
+	e.ContentHash, e.LastSynced = "", time.Time{}
+	return e
 }
 
 func (r *Runner) create(ctx context.Context, f scanner.File) (string, error) {
