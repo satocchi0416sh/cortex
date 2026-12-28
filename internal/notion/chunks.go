@@ -18,6 +18,11 @@ const (
 	maxLevel = 2
 )
 
+// continued is the title of the second and later blocks of a split one.
+var continued = []map[string]any{
+	{"type": "text", "text": map[string]any{"content": "(continued)"}},
+}
+
 func ChunkBlocks(blocks []map[string]any) [][]map[string]any {
 	var out [][]map[string]any
 	var chunk []map[string]any
@@ -104,7 +109,15 @@ func splitBlock(b map[string]any, level, maxBlocks, maxBytes int) (out, up []map
 
 	bare := maps.Clone(body)
 	delete(bare, "children")
-	budget := maxBytes - jsonSize(with(bare))
+	overhead := jsonSize(with(bare))
+	if _, ok := body["rich_text"]; ok {
+		// The children are packed for the longer of the two titles, or a
+		// continuation could be too large and split again the next time.
+		cont := maps.Clone(bare)
+		cont["rich_text"] = continued
+		overhead = max(overhead, jsonSize(with(cont)))
+	}
+	budget := maxBytes - overhead
 	kids, up := splitAt(children, level+1, maxBlocks-1, budget)
 	if len(kids) == 0 {
 		return append(out, with(bare)), up
@@ -121,9 +134,7 @@ func splitBlock(b map[string]any, level, maxBlocks, maxBytes int) (out, up []map
 		partBody := maps.Clone(body)
 		partBody["children"] = append(header[:len(header):len(header)], part...)
 		if _, ok := body["rich_text"]; ok && i > 0 {
-			partBody["rich_text"] = []map[string]any{
-				{"type": "text", "text": map[string]any{"content": "(continued)"}},
-			}
+			partBody["rich_text"] = continued
 		}
 		out = append(out, with(partBody))
 	}
