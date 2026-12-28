@@ -162,7 +162,7 @@ func (c *Client) CreatePage(ctx context.Context, props Properties, blocks []map[
 		return "", err
 	}
 	chunks := ChunkBlocks(blocks)
-	var first []map[string]any
+	first := []map[string]any{} // Notion rejects "children": null
 	if len(chunks) > 0 {
 		first = chunks[0]
 	}
@@ -408,7 +408,7 @@ func (c *Client) CreatePageClaudeLog(ctx context.Context, dbID string, props Cla
 		return "", err
 	}
 	chunks := ChunkBlocks(blocks)
-	var first []map[string]any
+	first := []map[string]any{} // Notion rejects "children": null
 	if len(chunks) > 0 {
 		first = chunks[0]
 	}
