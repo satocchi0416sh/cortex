@@ -329,3 +329,21 @@ func TestRun_resumeCountsSplitBlocks(t *testing.T) {
 			h.fake.pages, len(got), len(want))
 	}
 }
+
+// A page that was deleted and made again (by another machine, say) has its own
+// cursor; the one recorded for the old page says nothing about it.
+func TestRunner_IgnoresCursorOfAnotherPage(t *testing.T) {
+	g := &fakeGateway{findID: "page-new", getPageLastUUIDReturn: "uuid-2"}
+	state := newTempState(t)
+	state.Set("sess-ext", SessionEntry{PageID: "page-old", LastUUID: "uuid-5", MessageCount: 5})
+	res, err := NewRunner(g, "claudelog-db", "testdata/sample_extended.jsonl", state, newSilentLogger(), false).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !res.Updated || res.MessageCount != 3 {
+		t.Errorf("result = %+v, want the 3 messages after the new page's cursor", res)
+	}
+	if entry, _ := state.Get("sess-ext"); entry.PageID != "page-new" || entry.LastUUID != "uuid-5" {
+		t.Errorf("state = %+v, want the new page", entry)
+	}
+}

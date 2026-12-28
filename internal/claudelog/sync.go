@@ -285,7 +285,7 @@ func (r *Runner) appendPath(ctx context.Context, session *Session, props notion.
 // re-uploading the whole transcript.
 func (r *Runner) resolveCursor(ctx context.Context, sessionID, pageID string) string {
 	if r.state != nil {
-		if entry, ok := r.state.Get(sessionID); ok && entry.LastUUID != "" {
+		if entry, ok := r.state.Get(sessionID); ok && entry.PageID == pageID && entry.LastUUID != "" {
 			return entry.LastUUID
 		}
 	}
