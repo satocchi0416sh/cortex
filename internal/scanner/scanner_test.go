@@ -133,6 +133,23 @@ func TestScan_fileFields(t *testing.T) {
 	}
 }
 
+// The root is a path, not a pattern: glob characters in it must match literally.
+func TestScan_rootWithGlobCharacters(t *testing.T) {
+	for _, dir := range []string{"work[1]", "a[b", "st*ar", "why?", `back\slash`} {
+		t.Run(dir, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), dir, "root")
+			abs := writeFile(t, root, "p/.serena/memories/a.md", "a")
+			files, err := Scan(root, defaultPattern)
+			if err != nil {
+				t.Fatalf("Scan: %v", err)
+			}
+			if len(files) != 1 || files[0].AbsPath != abs || files[0].Project != "p" {
+				t.Errorf("files = %+v, want only %s", files, abs)
+			}
+		})
+	}
+}
+
 func TestScan_missingRootIsNotAnError(t *testing.T) {
 	files, err := Scan(filepath.Join(t.TempDir(), "absent"), defaultPattern)
 	if err != nil || len(files) != 0 {

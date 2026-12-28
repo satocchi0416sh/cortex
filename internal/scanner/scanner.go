@@ -19,6 +19,9 @@ type File struct {
 	Body        []byte
 }
 
+// globEscaper makes a path match itself in filepath.Glob.
+var globEscaper = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+
 func Scan(root, pattern string) ([]File, error) {
 	root = filepath.Clean(root)
 	if _, err := os.Stat(root); err != nil {
@@ -28,7 +31,7 @@ func Scan(root, pattern string) ([]File, error) {
 		return nil, fmt.Errorf("stat scan root: %w", err)
 	}
 
-	matches, err := filepath.Glob(filepath.Join(root, pattern))
+	matches, err := filepath.Glob(filepath.Join(globEscaper.Replace(root), pattern))
 	if err != nil {
 		return nil, fmt.Errorf("glob: %w", err)
 	}
