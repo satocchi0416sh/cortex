@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -295,4 +296,36 @@ func TestRun_requestCounts(t *testing.T) {
 		}
 	}
 	h.checkPage()
+}
+
+// Lists too wide for one block are split when sent, which changes how many
+// blocks a message takes; the resume position has to count the split ones.
+func TestRun_resumeCountsSplitBlocks(t *testing.T) {
+	h := newHarness(t)
+	var text strings.Builder
+	var want []string
+	for i := range 60 {
+		fmt.Fprintf(&text, "- item\n")
+		for j := range 101 {
+			fmt.Fprintf(&text, "  - c%d-%d;\n", i, j)
+			want = append(want, fmt.Sprintf("c%d-%d;", i, j))
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"type": "user", "sessionId": "s", "uuid": "u0",
+		"message": map[string]any{"content": text.String()},
+	})
+	if err := os.WriteFile(h.jsonl, append(raw, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	h.fake.failAppend = 2
+	h.mustFail()
+	h.mustRun()
+
+	got := regexp.MustCompile(`c\d+-\d+;`).FindAllString(strings.Join(h.fake.blocks, "\n"), -1)
+	if h.fake.pages != 1 || !reflect.DeepEqual(got, want) {
+		t.Errorf("pages = %d, list entries on the page = %d; want 1 page with %d entries once each, in order",
+			h.fake.pages, len(got), len(want))
+	}
 }

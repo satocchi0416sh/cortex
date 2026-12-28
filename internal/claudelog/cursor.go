@@ -25,7 +25,9 @@ type transcript struct {
 func newTranscript(s *Session) transcript {
 	t := transcript{messages: s.Messages}
 	for _, m := range s.Messages {
-		t.blocks = append(t.blocks, RenderBlocks(&Session{Messages: []Message{m}})...)
+		// Split here, not only when sending, so positions count the blocks
+		// that end up on the page.
+		t.blocks = append(t.blocks, notion.SplitWideBlocks(RenderBlocks(&Session{Messages: []Message{m}}))...)
 		t.ends = append(t.ends, len(t.blocks))
 	}
 	return t

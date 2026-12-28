@@ -13,7 +13,7 @@ func ChunkBlocks(blocks []map[string]any) [][]map[string]any {
 	var out [][]map[string]any
 	var chunk []map[string]any
 	total := 0
-	for _, b := range splitWideBlocks(blocks) {
+	for _, b := range SplitWideBlocks(blocks) {
 		n := countBlocks(b)
 		if len(chunk) == blocksPerRequest || (len(chunk) > 0 && total+n > totalBlocksPerRequest) {
 			out = append(out, chunk)
@@ -28,10 +28,11 @@ func ChunkBlocks(blocks []map[string]any) [][]map[string]any {
 	return out
 }
 
-// splitWideBlocks replaces each block holding more children than one request
+// SplitWideBlocks replaces each block holding more children than one request
 // accepts with consecutive blocks of the same type sharing them out in order.
-// Input blocks are not modified.
-func splitWideBlocks(blocks []map[string]any) []map[string]any {
+// Input blocks are not modified. ChunkBlocks applies it, and applying it again
+// changes nothing, so callers that count blocks can split them first.
+func SplitWideBlocks(blocks []map[string]any) []map[string]any {
 	out := make([]map[string]any, 0, len(blocks))
 	for _, b := range blocks {
 		kind, _ := b["type"].(string)
@@ -41,7 +42,7 @@ func splitWideBlocks(blocks []map[string]any) []map[string]any {
 			out = append(out, b)
 			continue
 		}
-		children = splitWideBlocks(children)
+		children = SplitWideBlocks(children)
 
 		// A continued table repeats its header row.
 		var header []map[string]any
