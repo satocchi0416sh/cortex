@@ -244,8 +244,10 @@ func (r *Runner) appendPath(ctx context.Context, session *Session, props notion.
 		return &RunResult{PageID: pageID, Skipped: true, MessageCount: 0, BlockCount: 0}, nil
 	}
 
-	if err := r.gateway.AppendNewChildren(ctx, pageID, blocks); err != nil {
-		return nil, fmt.Errorf("append new children: %w", err)
+	// push saves the cursor to the state file as it goes, before the property
+	// update below, so a failure there does not resend these blocks.
+	if err := r.push(ctx, t, session.SessionID, pageID, sent); err != nil {
+		return nil, err
 	}
 	// Issue #24: blocks>0 means new content was just appended, so Last
 	// Updated reflects "when activity actually happened" alongside the

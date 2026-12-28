@@ -229,3 +229,70 @@ func TestRun_partialCreateIsFinishedNextRun(t *testing.T) {
 		})
 	}
 }
+
+// A failure part way through an incremental sync must not make the retry send
+// the same blocks twice.
+func TestRun_retryAfterFailedAppendDoesNotDuplicate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		added  []int // messages appended after the initial two
+		inject func(*statefulNotion)
+	}{
+		{"second request fails", repeat(100, 2), func(f *statefulNotion) { f.failAppend = 2 }},
+		{"message over one request", []int{250}, func(f *statefulNotion) { f.failAppend = 2 }},
+		{"cursor update fails", []int{2, 2}, func(f *statefulNotion) { f.failPagePatch = true }},
+		{"cursor update fails after several requests", repeat(100, 2), func(f *statefulNotion) { f.failPagePatch = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.write(2, 2)
+			h.mustRun()
+			h.write(append([]int{2, 2}, tc.added...)...)
+			tc.inject(h.fake)
+			h.mustFail()
+			h.fake.failAppend, h.fake.failPagePatch = 0, false
+			h.mustRun()
+			h.checkPage()
+			if got, want := h.fake.props["Message Count"], map[string]any{"number": float64(2 + len(tc.added))}; !reflect.DeepEqual(got, want) {
+				t.Errorf("Message Count on the page = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Recording progress must not cost requests on a sync that succeeds.
+func TestRun_requestCounts(t *testing.T) {
+	h := newHarness(t)
+	count := func(messages []int) map[string]int {
+		t.Helper()
+		h.write(messages...)
+		h.fake.calls = nil
+		h.mustRun()
+		out := map[string]int{}
+		for _, c := range h.fake.calls {
+			out[c]++
+		}
+		return out
+	}
+	lookup := func(writes map[string]int) map[string]int {
+		writes["GET databases"] = 2
+		writes["POST databases"] = 1
+		return writes
+	}
+	for _, step := range []struct {
+		name     string
+		messages []int
+		want     map[string]int
+	}{
+		// 300 blocks: POST with 100, two appends, one cursor update.
+		{"create", repeat(100, 2), lookup(map[string]int{"POST pages": 1, "PATCH blocks": 2, "PATCH pages": 1})},
+		{"no change", repeat(100, 2), lookup(map[string]int{"PATCH pages": 1})},
+		{"short append", repeat(101, 2), lookup(map[string]int{"PATCH blocks": 1, "PATCH pages": 1})},
+		{"long append", repeat(201, 2), lookup(map[string]int{"PATCH blocks": 3, "PATCH pages": 1})},
+	} {
+		if got := count(step.messages); !reflect.DeepEqual(got, step.want) {
+			t.Errorf("%s: requests = %v, want %v", step.name, got, step.want)
+		}
+	}
+	h.checkPage()
+}
