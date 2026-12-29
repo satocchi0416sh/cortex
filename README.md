@@ -36,6 +36,7 @@ Day-to-day operations after setup:
 cortex-sync doctor       # Diagnose state (token / both DB schemas / both plists / both launchd jobs)
 cortex-sync install      # Re-place both plists + re-register both launchd jobs
 cortex-sync uninstall    # Full uninstall (markdown + claude-log plists / jobs / wrappers)
+cortex-sync verify       # Find synced pages that lack content (read-only)
 ```
 
 ## Prerequisites
@@ -98,6 +99,7 @@ cortex-sync install                            Idempotently re-place plists + la
 cortex-sync uninstall                          Full uninstall (both jobs)
 cortex-sync claude-log --session <uuid>        Sync a single session to Notion (interactive)
 cortex-sync claude-log --all                   Best-effort sync of every *.jsonl under the projects root (for launchd)
+cortex-sync verify                             Find synced pages that lack content (read-only)
 ```
 
 `claude-log` flags:
@@ -140,6 +142,49 @@ export CORTEX_NOTION_TOKEN="$(security find-generic-password -s cortex-notion -w
 export CORTEX_NOTION_DATABASE_ID="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 cortex-sync --once --verbose
 ```
+
+## Checking pages for missing content
+
+Older releases could leave a page partly written and still record it as synced.
+`cortex-sync verify` lists such pages. It reads the state files, the source files
+and Notion (GET only) and writes nothing.
+
+```sh
+cortex-sync verify --dry-run                # pages and request count, no API calls
+cortex-sync verify --kind claude-log --limit 20
+cortex-sync verify --path /my-project/
+```
+
+For each page in the state, the top-level blocks built from the source must all
+be on the page in order. Extra blocks (notes added by hand) are ignored. For
+claude-log, only messages up to the saved cursor are expected.
+
+It takes one GET per 100 top-level blocks of a page, plus one for each suspect.
+About 1,600 pages of at most 100 blocks are 1,600 requests, or 11 minutes at the
+default 2.5 requests per second; at 3 requests per page, 32 minutes.
+`--limit N` compares up to N pages of each kind and reports how many of each
+were left unchecked; the exit code covers only the pages that were checked.
+
+Limits of the check:
+
+- A gap goes unnoticed when every missing block also appears later on the page,
+  in the same order (for example a lone `## Assistant` heading).
+- Only top-level blocks are compared, not nested children, table rows, links or
+  formatting.
+- Pages that are not in the state (such as duplicates left by an older release)
+  and pages whose source file is gone are not compared.
+- Editing or removing synced blocks in Notion is reported as a gap.
+
+To repair a suspect page, install the current release first. Both ways discard
+what was added to the page by hand.
+
+- markdown: add a newline to the end of the source file; the next sync rewrites
+  the page. A file the sync no longer scans is marked in the report: editing it
+  does nothing until the scan root and glob pattern include it again.
+- claude-log: just before deleting, check that the session file still exists.
+  Then delete the page in Notion; the next `claude-log --all` creates it again
+  from the whole session. Do not empty Notion's trash until you have seen the
+  new page.
 
 ## launchd: a two-job layout
 
