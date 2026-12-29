@@ -149,10 +149,26 @@ func (r *Runner) Run(ctx context.Context) (*RunResult, error) {
 // rendered transcript and seed the cursor properties / state file from the
 // final message.
 func (r *Runner) createPath(ctx context.Context, session *Session, props notion.ClaudeLogProperties) (*RunResult, error) {
-	blocks := RenderBlocks(session)
-	pageID, err := r.gateway.CreatePageClaudeLog(ctx, r.dbID, props, blocks)
+	t := newTranscript(session)
+	var first []map[string]any
+	if chunks := notion.ChunkBlocks(t.blocks); len(chunks) > 0 {
+		first = chunks[0]
+	}
+	// The page is created with one request's worth of blocks and a cursor for
+	// exactly those, so a later failure never leaves the cursor ahead.
+	head := props
+	head.LastUUID, head.MessageCount = t.cursorAt(len(first))
+	pageID, err := r.gateway.CreatePageClaudeLog(ctx, r.dbID, head, first)
 	if err != nil {
 		return nil, fmt.Errorf("create page: %w", err)
+	}
+	if len(first) < len(t.blocks) {
+		if err := r.saveCursor(t, session.SessionID, pageID, len(first)); err != nil {
+			return nil, err
+		}
+		if err := r.push(ctx, t, session.SessionID, pageID, len(first)); err != nil {
+			return nil, err
+		}
 	}
 	syncedAt := r.now().UTC()
 	// Issue #24: createPath always writes new content, so Last Updated
@@ -176,12 +192,12 @@ func (r *Runner) createPath(ctx context.Context, session *Session, props notion.
 	}
 	r.logger.Info("claude-log page created",
 		"session_id", session.SessionID, "page_id", pageID,
-		"messages", props.MessageCount, "blocks", len(blocks))
+		"messages", props.MessageCount, "blocks", len(t.blocks))
 	return &RunResult{
 		PageID:       pageID,
 		Created:      true,
 		MessageCount: len(session.Messages),
-		BlockCount:   len(blocks),
+		BlockCount:   len(t.blocks),
 	}, nil
 }
 
@@ -191,20 +207,14 @@ func (r *Runner) createPath(ctx context.Context, session *Session, props notion.
 func (r *Runner) appendPath(ctx context.Context, session *Session, props notion.ClaudeLogProperties, pageID string) (*RunResult, error) {
 	cursorUUID := r.resolveCursor(ctx, session.SessionID, pageID)
 
-	startIdx, err := r.locateCursorMessage(session, cursorUUID)
+	t := newTranscript(session)
+	sent, startIdx, err := r.resume(session, t, cursorUUID)
 	if err != nil {
 		return nil, err
 	}
 
 	newMessages := session.Messages[startIdx:]
-	subSession := &Session{
-		SessionID: session.SessionID,
-		Cwd:       session.Cwd,
-		StartedAt: session.StartedAt,
-		AITitle:   session.AITitle,
-		Messages:  newMessages,
-	}
-	blocks := RenderBlocks(subSession)
+	blocks := t.blocks[sent:]
 	syncedAt := r.now().UTC()
 
 	if len(blocks) == 0 {
@@ -234,8 +244,10 @@ func (r *Runner) appendPath(ctx context.Context, session *Session, props notion.
 		return &RunResult{PageID: pageID, Skipped: true, MessageCount: 0, BlockCount: 0}, nil
 	}
 
-	if err := r.gateway.AppendNewChildren(ctx, pageID, blocks); err != nil {
-		return nil, fmt.Errorf("append new children: %w", err)
+	// push saves the cursor to the state file as it goes, before the property
+	// update below, so a failure there does not resend these blocks.
+	if err := r.push(ctx, t, session.SessionID, pageID, sent); err != nil {
+		return nil, err
 	}
 	// Issue #24: blocks>0 means new content was just appended, so Last
 	// Updated reflects "when activity actually happened" alongside the
@@ -273,7 +285,7 @@ func (r *Runner) appendPath(ctx context.Context, session *Session, props notion.
 // re-uploading the whole transcript.
 func (r *Runner) resolveCursor(ctx context.Context, sessionID, pageID string) string {
 	if r.state != nil {
-		if entry, ok := r.state.Get(sessionID); ok && entry.LastUUID != "" {
+		if entry, ok := r.state.Get(sessionID); ok && entry.PageID == pageID && entry.LastUUID != "" {
 			return entry.LastUUID
 		}
 	}

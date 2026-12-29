@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -44,8 +46,8 @@ type Session struct {
 // knownSkipTypes are entry types we silently skip — they exist in the JSONL
 // stream but are not part of the user/assistant transcript the renderer
 // emits. Anything outside this set and {"user","assistant","ai-title"} is
-// treated as unknown and warn-logged so we notice when Claude Code adds a
-// new type.
+// treated as unknown and warn-logged (once per type per file) so we notice
+// when Claude Code adds a new type.
 //
 // "ai-title" is intentionally NOT in this set anymore: it carries the
 // session title in a top-level aiTitle field that ParseSession captures
@@ -65,6 +67,36 @@ var knownSkipTypes = map[string]struct{}{
 	"result":                {},
 	"tool_use":              {},
 	"tool_result":           {},
+
+	// Session bookkeeping entries written by newer Claude Code versions.
+	"agent-color":               {},
+	"agent-name":                {},
+	"api-request":               {},
+	"api-request-blob":          {},
+	"api-request-route":         {},
+	"api-request-shape":         {},
+	"artifact-autoreact-ledger": {},
+	"artifact-comment-monitor":  {},
+	"atis-latch":                {},
+	"call-started":              {},
+	"continued-in":              {},
+	"cost-state":                {},
+	"data-flow-incomplete":      {},
+	"data-flow-records":         {},
+	"derived-from":              {},
+	"file-history-delta":        {},
+	"frame-link":                {},
+	"mode":                      {},
+	"pr-link":                   {},
+	"queue-operation":           {},
+	"session-owner":             {},
+	"tools-used":                {},
+}
+
+// unknownType tallies the entries of one unrecognised type within a file.
+type unknownType struct {
+	firstLine int
+	count     int
 }
 
 // ParseSession reads a Claude Code JSONL session file from disk and returns
@@ -88,6 +120,7 @@ func ParseSession(path string, logger *slog.Logger) (*Session, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 
 	session := &Session{}
+	unknown := map[string]*unknownType{}
 	lineNo := 0
 	for scanner.Scan() {
 		lineNo++
@@ -156,8 +189,19 @@ func ParseSession(path string, logger *slog.Logger) (*Session, error) {
 			if _, ok := knownSkipTypes[entry.Type]; ok {
 				continue
 			}
-			logger.Warn("skipping unknown entry type", "type", entry.Type, "line", lineNo)
+			if u, ok := unknown[entry.Type]; ok {
+				u.count++
+			} else {
+				unknown[entry.Type] = &unknownType{firstLine: lineNo, count: 1}
+			}
 		}
+	}
+	// One line per type, not per entry: a new Claude Code type can appear
+	// tens of thousands of times in a file, and the periodic --all sync
+	// re-parses every file.
+	for _, typ := range slices.Sorted(maps.Keys(unknown)) {
+		u := unknown[typ]
+		logger.Warn("skipping unknown entry type", "type", typ, "count", u.count, "first_line", u.firstLine)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("scan jsonl: %w", err)

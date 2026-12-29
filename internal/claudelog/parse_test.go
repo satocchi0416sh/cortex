@@ -100,6 +100,31 @@ func TestParseSession_UnknownTypeWarns(t *testing.T) {
 	}
 }
 
+func TestParseSession_UnknownTypeWarnsOncePerType(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	lines := `{"type":"user","sessionId":"s1","message":{"role":"user","content":"hi"}}` + "\n" +
+		strings.Repeat(`{"type":"mystery-a","sessionId":"s1"}`+"\n", 3) +
+		`{"type":"mystery-b","sessionId":"s1"}` + "\n" +
+		`{"type":"data-flow-records","sessionId":"s1"}` + "\n"
+	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logger, buf := newCaptureLogger()
+	if _, err := ParseSession(path, logger); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	log := buf.String()
+	if got := strings.Count(log, "skipping unknown entry type"); got != 2 {
+		t.Errorf("warnings = %d, want one per unknown type (2), log = %s", got, log)
+	}
+	if !strings.Contains(log, "type=mystery-a count=3 first_line=2") {
+		t.Errorf("warning should carry count and first line, log = %s", log)
+	}
+	if strings.Contains(log, "data-flow-records") {
+		t.Errorf("known bookkeeping type should be silent, log = %s", log)
+	}
+}
+
 func TestParseSession_SidechainSkippedSilently(t *testing.T) {
 	logger, buf := newCaptureLogger()
 	s, err := ParseSession("testdata/sidechain.jsonl", logger)
